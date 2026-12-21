@@ -1,0 +1,15 @@
+# Local tooling for this repo (Python 3.10+). Versions are the ones this project was built and tested with.
+# Airflow itself runs in Docker (see airflow/Dockerfile) and is not installed here.
+
+# dbt: Silver/Gold models on Snowflake. Same versions as the Airflow image (verified by a full DAG run).
+# Not 1.12: it requires dbt-core-experimental-parser, which has no Linux wheel.
+dbt-core==1.11.17
+dbt-snowflake==1.11.6
+
+# ai/enrich_reviews_claude.py
+anthropic==2.24.0
+snowflake-connector-python==4.8.0
+python-dotenv==1.2.3
+
+# scripts/run_sql.py (key-pair auth reads the .p8 key)
+cryptography==50.0.2

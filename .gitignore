@@ -1,0 +1,53 @@
+# macOS
+.DS_Store
+
+# Secrets — never commit
+.env
+*.env
+!example.env
+
+# Raw data (too large for GitHub)
+data/
+
+# Logs
+logs/
+airflow/logs/
+
+# dbt artifacts
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+dbt/.user.yml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Generated outputs
+ai/review_embeddings.parquet
+
+# Keys and local secrets
+airflow/secrets/*
+!airflow/secrets/README.txt
+*.p8
+*.pem
+
+# Editors / IDEs
+.idea/
+.vscode/
+
+# Media (videos go to a release / LinkedIn, not the repo)
+*.mp4
+
+# Env files: ignore every variant, keep the templates
+.env*
+!.env.example
+!*.example.env
+!example.env
+
+# dbt (any location)
+target/
+dbt_packages/
+.user.yml
