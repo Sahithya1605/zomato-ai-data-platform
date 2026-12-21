@@ -1,0 +1,441 @@
+name: ZOMATO_ORDERS_SV
+description: >-
+  Zomato food-delivery orders: revenue, cancellations, delivery speed,
+  restaurants, customers and dishes. All money is in Indian rupees (INR).
+  Built on the dbt marts in ZOMATO.MARTS.
+
+tables:
+  - name: orders
+    description: One row per order placed on Zomato.
+    synonyms: [food orders]
+    base_table:
+      database: ZOMATO
+      schema: MARTS
+      table: FCT_ORDERS
+    primary_key:
+      columns: [order_id]
+    dimensions:
+      - name: order_id
+        expr: order_id
+        data_type: NUMBER
+      - name: order_restaurant_id
+        expr: restaurant_id
+        data_type: NUMBER
+      - name: order_customer_id
+        expr: customer_id
+        data_type: NUMBER
+      - name: order_hour
+        synonyms: [hour of day]
+        description: Hour of day (0-23) the order was placed.
+        expr: HOUR(order_timestamp)
+        data_type: NUMBER
+      - name: order_day_name
+        description: Day of week the order was placed (Mon, Tue, ...).
+        expr: DAYNAME(order_date)
+        data_type: VARCHAR
+      - name: is_weekend
+        description: TRUE on Saturday and Sunday.
+        expr: DAYOFWEEKISO(order_date) >= 6
+        data_type: BOOLEAN
+      - name: order_city
+        synonyms: [city, location]
+        description: City where the order was placed.
+        expr: city
+        data_type: VARCHAR
+      - name: order_cuisine
+        synonyms: [cuisine, food type]
+        description: Cuisine of the order.
+        expr: cuisine
+        data_type: VARCHAR
+      - name: payment_method
+        synonyms: [payment type, payment mode]
+        expr: payment_method
+        data_type: VARCHAR
+      - name: order_status
+        description: Delivered, Cancelled or Refunded.
+        expr: order_status
+        data_type: VARCHAR
+        sample_values: [Delivered, Cancelled, Refunded]
+        is_enum: true
+      - name: is_delivered
+        description: TRUE when order_status is Delivered.
+        expr: is_delivered
+        data_type: BOOLEAN
+    time_dimensions:
+      - name: order_date
+        synonyms: [date, day]
+        description: Date the order was placed.
+        expr: order_date
+        data_type: DATE
+      - name: order_month
+        synonyms: [month]
+        description: First day of the month the order was placed.
+        expr: DATE_TRUNC('MONTH', order_date)
+        data_type: DATE
+    facts:
+      - name: sales_amount
+        description: Order total paid in INR (after discount, including fee and GST).
+        expr: sales_amount
+        data_type: NUMBER
+      - name: delivered_sales
+        description: Sales amount counted only when the order was delivered.
+        expr: IFF(is_delivered, sales_amount, 0)
+        data_type: NUMBER
+      - name: subtotal
+        description: Item value before discount, fee and GST (INR).
+        expr: subtotal
+        data_type: NUMBER
+      - name: discount
+        description: Discount given on the order (INR).
+        expr: discount
+        data_type: NUMBER
+      - name: delivery_fee
+        expr: delivery_fee
+        data_type: NUMBER
+      - name: gst
+        expr: gst
+        data_type: NUMBER
+      - name: delivered_minutes
+        description: Minutes from order to delivery, for delivered orders only.
+        expr: IFF(is_delivered, delivery_time_min, NULL)
+        data_type: NUMBER
+      - name: customer_rating
+        description: Rating the customer gave the order.
+        expr: customer_rating
+        data_type: NUMBER
+    metrics:
+      - name: total_orders
+        synonyms: [order count, number of orders]
+        expr: COUNT(order_id)
+      - name: delivered_orders
+        expr: COUNT_IF(is_delivered)
+      - name: gmv
+        synonyms: [revenue, delivered revenue, sales]
+        description: Gross merchandise value, sales of delivered orders only (INR).
+        expr: SUM(IFF(is_delivered, sales_amount, 0))
+      - name: gross_sales
+        description: Sales of all orders including cancelled and refunded (INR).
+        expr: SUM(sales_amount)
+      - name: aov
+        synonyms: [average order value, basket size]
+        description: GMV per delivered order (INR).
+        expr: DIV0(SUM(IFF(is_delivered, sales_amount, 0)), COUNT_IF(is_delivered))
+      - name: cancel_rate
+        synonyms: [cancellation rate]
+        description: Share of orders cancelled (0-1).
+        expr: DIV0(COUNT_IF(order_status = 'Cancelled'), COUNT(order_id))
+      - name: refund_rate
+        expr: DIV0(COUNT_IF(order_status = 'Refunded'), COUNT(order_id))
+      - name: avg_delivery_minutes
+        synonyms: [delivery time, average delivery time]
+        expr: AVG(IFF(is_delivered, delivery_time_min, NULL))
+      - name: avg_customer_rating
+        expr: AVG(customer_rating)
+      - name: total_discount
+        expr: SUM(discount)
+      - name: unique_customers
+        synonyms: [active customers, buyers]
+        expr: COUNT(DISTINCT customer_id)
+
+  - name: order_items
+    description: One row per dish within an order.
+    synonyms: [line items, items ordered]
+    base_table:
+      database: ZOMATO
+      schema: MARTS
+      table: FACT_ORDER_ITEMS
+    primary_key:
+      columns: [order_item_id]
+    dimensions:
+      - name: order_item_id
+        expr: order_item_id
+        data_type: VARCHAR
+      - name: item_order_id
+        expr: order_id
+        data_type: NUMBER
+      - name: item_food_id
+        expr: f_id
+        data_type: VARCHAR
+    facts:
+      - name: item_quantity
+        description: Units of the dish ordered.
+        expr: quantity
+        data_type: NUMBER
+      - name: item_price
+        description: Unit price of the dish (INR).
+        expr: price
+        data_type: NUMBER
+      - name: line_amount
+        description: Price times quantity (INR).
+        expr: line_amount
+        data_type: NUMBER
+    metrics:
+      - name: units_sold
+        synonyms: [quantity sold, items sold]
+        expr: SUM(quantity)
+      - name: item_revenue
+        description: Value of dishes ordered (INR).
+        expr: SUM(line_amount)
+
+  - name: restaurants
+    description: Restaurant master data.
+    base_table:
+      database: ZOMATO
+      schema: MARTS
+      table: DIM_RESTAURANTS
+    primary_key:
+      columns: [restaurant_id]
+    dimensions:
+      - name: restaurant_id
+        expr: restaurant_id
+        data_type: NUMBER
+      - name: restaurant_name
+        synonyms: [restaurant, outlet]
+        expr: restaurant_name
+        data_type: VARCHAR
+      - name: restaurant_city
+        expr: city
+        data_type: VARCHAR
+      - name: restaurant_cuisine
+        expr: cuisine
+        data_type: VARCHAR
+      - name: listed_rating
+        description: Restaurant rating shown on Zomato (0-5).
+        expr: rating
+        data_type: NUMBER
+      - name: cost_for_two
+        description: Typical cost for two people (INR).
+        expr: cost_for_two
+        data_type: NUMBER
+
+  - name: customers
+    description: Customer profile and demographics.
+    synonyms: [users, buyers]
+    base_table:
+      database: ZOMATO
+      schema: MARTS
+      table: DIM_CUSTOMER
+    primary_key:
+      columns: [customer_id]
+    dimensions:
+      - name: customer_id
+        expr: customer_id
+        data_type: NUMBER
+      - name: age_segment
+        synonyms: [generation, age group]
+        description: Gen Z, Millennial, Gen X, Boomer or Unknown.
+        expr: age_segment
+        data_type: VARCHAR
+        sample_values: [Gen Z, Millennial, Gen X, Boomer, Unknown]
+        is_enum: true
+      - name: gender
+        expr: gender
+        data_type: VARCHAR
+      - name: occupation
+        expr: occupation
+        data_type: VARCHAR
+      - name: income_band
+        synonyms: [income]
+        expr: income_band
+        data_type: VARCHAR
+      - name: marital_status
+        expr: marital_status
+        data_type: VARCHAR
+
+  - name: foods
+    description: Dish catalogue.
+    synonyms: [dishes, menu items]
+    base_table:
+      database: ZOMATO
+      schema: MARTS
+      table: DIM_FOOD
+    primary_key:
+      columns: [f_id]
+    dimensions:
+      - name: food_id
+        expr: f_id
+        data_type: VARCHAR
+      - name: food_name
+        synonyms: [dish, item, menu item]
+        expr: food_name
+        data_type: VARCHAR
+      - name: veg_or_non_veg
+        synonyms: [veg, vegetarian]
+        expr: veg_or_non_veg
+        data_type: VARCHAR
+        sample_values: [Veg, Non-Veg]
+
+relationships:
+  - name: orders_to_restaurants
+    left_table: orders
+    right_table: restaurants
+    relationship_columns:
+      - left_column: restaurant_id
+        right_column: restaurant_id
+  - name: orders_to_customers
+    left_table: orders
+    right_table: customers
+    relationship_columns:
+      - left_column: customer_id
+        right_column: customer_id
+  - name: items_to_orders
+    left_table: order_items
+    right_table: orders
+    relationship_columns:
+      - left_column: order_id
+        right_column: order_id
+  - name: items_to_foods
+    left_table: order_items
+    right_table: foods
+    relationship_columns:
+      - left_column: f_id
+        right_column: f_id
+
+module_custom_instructions:
+  sql_generation: >-
+    Revenue, sales and GMV mean delivered sales only unless the user says
+    gross or all orders. All money is in Indian rupees (INR). Round money to
+    2 decimals and rates to 4 decimals. Use order_city for city questions about
+    orders. Sort rankings descending and limit to 10 rows unless asked otherwise.
+
+verified_queries:
+  - name: vq_top_cities_gmv
+    question: What are the top 10 cities by GMV?
+    verified_at: 1795145939
+    use_as_onboarding_question: true
+    sql: |
+      SELECT order_city,
+             ROUND(SUM(delivered_sales), 2) AS gmv,
+             COUNT(order_id) AS total_orders
+      FROM __orders
+      GROUP BY order_city
+      ORDER BY gmv DESC
+      LIMIT 10
+
+  - name: vq_monthly_trend
+    question: Show the monthly trend of orders and GMV
+    verified_at: 1795145939
+    use_as_onboarding_question: true
+    sql: |
+      SELECT order_month,
+             COUNT(order_id) AS total_orders,
+             ROUND(SUM(delivered_sales), 2) AS gmv
+      FROM __orders
+      GROUP BY order_month
+      ORDER BY order_month
+
+  - name: vq_cancel_rate_payment
+    question: What is the cancellation rate by payment method?
+    verified_at: 1795145939
+    use_as_onboarding_question: true
+    sql: |
+      SELECT payment_method,
+             COUNT(order_id) AS total_orders,
+             ROUND(DIV0(COUNT_IF(order_status = 'Cancelled'), COUNT(order_id)), 4) AS cancel_rate
+      FROM __orders
+      GROUP BY payment_method
+      ORDER BY cancel_rate DESC
+
+  - name: vq_delivery_time_city
+    question: Average delivery time by city, slowest first
+    verified_at: 1795145939
+    sql: |
+      SELECT order_city,
+             ROUND(AVG(delivered_minutes), 1) AS avg_delivery_minutes,
+             ROUND(PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY delivered_minutes), 1) AS p90_delivery_minutes
+      FROM __orders
+      WHERE is_delivered
+      GROUP BY order_city
+      ORDER BY avg_delivery_minutes DESC
+
+  - name: vq_top_restaurants
+    question: Which 10 restaurants generate the most revenue?
+    verified_at: 1795145939
+    use_as_onboarding_question: true
+    sql: |
+      SELECT r.restaurant_name,
+             r.restaurant_city,
+             COUNT(o.order_id) AS total_orders,
+             ROUND(SUM(o.delivered_sales), 2) AS gmv
+      FROM __orders AS o
+      JOIN __restaurants AS r ON o.order_restaurant_id = r.restaurant_id
+      GROUP BY r.restaurant_name, r.restaurant_city
+      ORDER BY gmv DESC
+      LIMIT 10
+
+  - name: vq_cuisine_orders
+    question: Which cuisine has the most orders?
+    verified_at: 1795145939
+    sql: |
+      SELECT order_cuisine,
+             COUNT(order_id) AS total_orders,
+             ROUND(SUM(delivered_sales), 2) AS gmv
+      FROM __orders
+      GROUP BY order_cuisine
+      ORDER BY total_orders DESC
+      LIMIT 10
+
+  - name: vq_aov_age_segment
+    question: What is the average order value by customer age segment?
+    verified_at: 1795145939
+    sql: |
+      SELECT c.age_segment,
+             COUNT_IF(o.is_delivered) AS delivered_orders,
+             ROUND(DIV0(SUM(o.delivered_sales), COUNT_IF(o.is_delivered)), 2) AS aov
+      FROM __orders AS o
+      JOIN __customers AS c ON o.order_customer_id = c.customer_id
+      GROUP BY c.age_segment
+      ORDER BY aov DESC
+
+  - name: vq_peak_hours
+    question: What are the busiest hours of the day for orders?
+    verified_at: 1795145939
+    sql: |
+      SELECT order_hour, COUNT(order_id) AS total_orders
+      FROM __orders
+      GROUP BY order_hour
+      ORDER BY total_orders DESC
+
+  - name: vq_weekend_vs_weekday
+    question: Compare weekend and weekday orders and AOV
+    verified_at: 1795145939
+    sql: |
+      SELECT is_weekend,
+             COUNT(order_id) AS total_orders,
+             ROUND(DIV0(SUM(delivered_sales), COUNT_IF(is_delivered)), 2) AS aov
+      FROM __orders
+      GROUP BY is_weekend
+
+  - name: vq_veg_split
+    question: How do veg and non-veg dishes compare on units sold and revenue?
+    verified_at: 1795145939
+    sql: |
+      SELECT f.veg_or_non_veg,
+             SUM(i.item_quantity) AS units_sold,
+             ROUND(SUM(i.line_amount), 2) AS item_revenue
+      FROM __order_items AS i
+      JOIN __foods AS f ON i.item_food_id = f.food_id
+      GROUP BY f.veg_or_non_veg
+      ORDER BY item_revenue DESC
+
+  - name: vq_top_dishes
+    question: What are the 10 most ordered dishes?
+    verified_at: 1795145939
+    sql: |
+      SELECT f.food_name, SUM(i.item_quantity) AS units_sold
+      FROM __order_items AS i
+      JOIN __foods AS f ON i.item_food_id = f.food_id
+      GROUP BY f.food_name
+      ORDER BY units_sold DESC
+      LIMIT 10
+
+  - name: vq_discount_share_city
+    question: What share of order value is given away as discount in each city?
+    verified_at: 1795145939
+    sql: |
+      SELECT order_city,
+             ROUND(SUM(discount), 2) AS total_discount,
+             ROUND(DIV0(SUM(discount), SUM(subtotal)), 4) AS discount_share
+      FROM __orders
+      GROUP BY order_city
+      ORDER BY discount_share DESC
