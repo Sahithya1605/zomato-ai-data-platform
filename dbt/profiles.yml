@@ -1,0 +1,19 @@
+# dbt connection profile. No secrets live here: every value is read from an
+# environment variable (set them in your shell, or in airflow/.env for Docker).
+zomato:
+  target: dev
+  outputs:
+    dev:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      # Password auth by default; key-pair auth when SNOWFLAKE_PRIVATE_KEY_PATH is set.
+      authenticator: "{{ 'snowflake_jwt' if env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') else 'snowflake' }}"
+      private_key_path: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD', '') }}"
+      role: "{{ env_var('SNOWFLAKE_ROLE', 'DBT_ROLE') }}"
+      warehouse: "{{ env_var('SNOWFLAKE_WAREHOUSE', 'ZOMATO_WH') }}"
+      database: "{{ env_var('SNOWFLAKE_DATABASE', 'ZOMATO') }}"
+      schema: STAGING
+      threads: 4
+      client_session_keep_alive: false
