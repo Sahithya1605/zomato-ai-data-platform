@@ -133,8 +133,8 @@ Every choice below answers one question: *would I trust this pipeline with a rea
 ### Reliable by design
 | Decision | Why it matters |
 |---|---|
-| **Idempotent loads**: `COPY INTO` with load history, explicit file names | Re-running the pipeline adds zero duplicate rows; the whole platform can be rebuilt from scratch by replaying the scripts |
-| **Incremental MERGE facts** on a unique key | Daily runs update 10M+ order rows instead of rebuilding them |
+| **Idempotent loads**: `COPY INTO` with load history; explicit file name where a folder holds test files | Re-running the pipeline adds zero duplicate rows; the whole platform can be rebuilt from scratch by replaying the scripts |
+| **Incremental MERGE facts** on a unique key | Daily runs merge only new orders into the 10M-row fact tables instead of rebuilding them |
 | **dbt tests as a gate**: `unique`, `not_null`, `relationships`, `accepted_values` | A failed test stops the DAG before bad data reaches the business layer |
 | **One orchestrated DAG**: load → transform → enrich → AI mart | The full pipeline runs end to end in 47 seconds on Airflow 3 |
 | **Pinned, reproducible environment** | Same Airflow and dbt versions on every machine and in Docker |
