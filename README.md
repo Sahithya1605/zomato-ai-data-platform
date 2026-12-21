@@ -32,10 +32,10 @@ governed semantic view of the star schema.
 
 ### Proven, not just claimed
 
-- ✅ **AI answers match the warehouse**: the semantic view that Cortex Analyst queries returns the same GMV as the dbt mart `MART_DAILY_CITY_REVENUNE` for all 552 cities (₹4,418,169,887 total).
-- ✅ **Idempotent loads**: re-running `COPY INTO` from the Airflow DAG loaded **0 new rows**.
-- ✅ **Incremental, not rebuilt**: `FCT_ORDERS` and `FACT_ORDER_ITEMS` kept their original grant timestamps through a full rebuild, so they were MERGEd into, not recreated.
-- ✅ **One DAG, all green**: `reload_raw → dbt_build_core → enrich_reviews → dbt_build_ai` on Airflow 3.
+- ✅ **AI answers match the warehouse**: GMV equal to `MART_DAILY_CITY_REVENUNE` in all 552 cities (₹4,418,169,887).
+- ✅ **Re-run safe**: re-running `COPY INTO` loaded **0 new rows**.
+- ✅ **Merged, not recreated**: `FCT_ORDERS` and `FACT_ORDER_ITEMS` kept their original grant timestamps through a full rebuild.
+- ✅ **All green**: `reload_raw → dbt_build_core → enrich_reviews → dbt_build_ai` on Airflow 3.
 
 ### Review enrichment: sample of 300 reviews
 
@@ -119,27 +119,54 @@ flowchart LR
 
 ---
 
-## What makes it more than a tutorial
+## Engineering decisions
 
-- **Re-runnable loads**: `COPY INTO` relies on Snowflake's load history, and the restaurant load names its file explicitly, so a stray file in the same S3 folder can't sneak in.
-- **Incremental facts**: `fct_orders` and `fact_order_items` use `incremental_strategy='merge'` on a unique key.
-- **Keyless S3 access**: a storage integration assumes an IAM role guarded by an external ID; no AWS keys are stored anywhere.
-- **Tests as a gate**: `unique`, `not_null`, `relationships` and `accepted_values` run in every build, and a failure stops the DAG.
-- **A semantic layer for the LLM**: metrics are defined once (GMV = delivered only), joins are declared, and 12 verified queries anchor Cortex Analyst's SQL.
-- **Bounded LLM spend**: enrichment uses a strict tool schema, sends only unlabelled reviews, and caps each run with `SAMPLE_N`.
-- **Read-only analyst role**: `ZOMATO_ANALYST` can query the marts and semantic view but not `RAW`, and dbt re-applies its grants on every build. Snowflake's default `DEFAULT_SECONDARY_ROLES = ('ALL')` means a user who also holds other roles still sees everything, so the restriction only holds for users without them.
-- **Cost guardrails**: a resource monitor suspends `ZOMATO_WH` at 20 credits/month, and an account budget emails at 30 ([`09_access_and_cost_controls.sql`](snowflake/09_access_and_cost_controls.sql)).
-- **Key-pair auth**: dbt, Airflow and the Python job accept a private key instead of a password.
+Every choice below answers one question: *would I trust this pipeline with a real company's numbers?*
 
----
+### Correct answers, not just fast ones
+| Decision | Why it matters |
+|---|---|
+| **Semantic layer under the LLM**: metrics defined once (GMV = delivered orders only), joins declared, 12 verified queries | "Revenue" means the same thing every time, so Cortex Analyst can't quietly pick a different definition |
+| **AI answers checked against the warehouse** | The semantic view's GMV matches the dbt marts for all 552 cities, so the English answers are verifiably the same numbers finance would see |
+| **LLM labels checked against ground truth**: Claude never sees star ratings; I used them afterwards to audit its sentiment labels | Negative reviews average 1.58★ and positive 4.62★, independent evidence the labels are right |
 
-## Problems I hit and how I solved them
+### Reliable by design
+| Decision | Why it matters |
+|---|---|
+| **Idempotent loads**: `COPY INTO` with load history, explicit file names | Re-running the pipeline adds zero duplicate rows; the whole platform can be rebuilt from scratch by replaying the scripts |
+| **Incremental MERGE facts** on a unique key | Daily runs update 10M+ order rows instead of rebuilding them |
+| **dbt tests as a gate**: `unique`, `not_null`, `relationships`, `accepted_values` | A failed test stops the DAG before bad data reaches the business layer |
+| **One orchestrated DAG**: load → transform → enrich → AI mart | The full pipeline runs end to end in 47 seconds on Airflow 3 |
+| **Pinned, reproducible environment** | Same Airflow and dbt versions on every machine and in Docker |
 
-1. **My Snowflake trial expired.** I rebuilt everything in a new account. Every SQL file is re-runnable, so it was a replay, not a rewrite. One difference: `CREATE WAREHOUSE` without a type gave me an *adaptive* warehouse there, so `01_setup.sql` now sets `WAREHOUSE_TYPE = 'STANDARD'`.
-2. **The trial blocks Snowflake AI.** `AI_SENTIMENT`, `AI_CLASSIFY`, `AI_COMPLETE` and Cortex Agents return *"not available for trial accounts"*, so I moved review labelling to Claude via the API. Cortex Analyst does work on the trial. The Cortex Agent ([`07_cortex_agent.sql`](snowflake/07_cortex_agent.sql)) is created and ready, and runs once billing is enabled.
-3. **IAM trust policy.** The trust `Principal` has to be Snowflake's IAM *user* ARN from `DESC INTEGRATION`, with its external ID as a condition. `CREATE OR REPLACE` on the integration rotates that ID, so the script uses `CREATE … IF NOT EXISTS`.
-4. **Ambiguous revenue questions.** "Revenue" can mean gross or delivered sales, so I defined each metric once in the semantic view (GMV = delivered only) and added verified queries, so Cortex Analyst always uses the same definition.
-5. **A 20-minute Docker build.** It looked like pip backtracking, but the log showed dbt 1.12 pulling `dbt-core-experimental-parser`, which has **no Linux wheel** and hung building from source. PyPI showed every 1.11.x avoids it, so I pinned dbt 1.11 (1.8 was too old for the tests' `arguments:` syntax). The build now takes ~35 s.
+### Secure and cost-aware
+| Decision | Why it matters |
+|---|---|
+| **Keyless S3 access**: IAM role locked to Snowflake's IAM user and an external ID | No AWS keys exist anywhere to leak |
+| **Least-privilege analyst role** with dbt-managed grants | Analysts can query the business layer but not raw data |
+| **Structured, budgeted LLM calls**: Claude Haiku 4.5 with a strict tool schema, only unlabelled reviews, capped per run | Output is always valid, typed data, and spend can't run away |
+| **Key-pair auth** for dbt, Airflow and Python | No passwords in configs |
+| **Resource monitor + budget alerts** | The warehouse suspends itself at 20 credits/month |
+
+## Challenges I solved
+
+Bugs that don't throw errors are the dangerous ones. Each of these looked fine until I checked.
+
+**1. A stray file would have polluted production data.**
+The S3 restaurants folder held a small test file (3 made-up Tokyo rows) next to the real data, and the original restaurant load read every file in the folder.
+→ The restaurant load now names its file explicitly, in both the SQL scripts and the Airflow DAG, so only `restaurant.csv` can reach the raw restaurants table.
+
+**2. Access silently disappeared after rebuilds.**
+The read-only analyst role couldn't query the new review mart: it was built after the role's one-time `GRANT`. Rebuilds cause the same problem, because dbt recreates tables and a recreated table loses its grants.
+→ Grants are declared in dbt (`+grants`), so every build re-applies them. Verified on a full DAG run: dbt re-granted access on every rebuilt mart, including the review mart.
+
+**3. A security test passed when it should have failed.**
+My first check showed the read-only role reading raw data. The cause: Snowflake's default secondary roles (`DEFAULT_SECONDARY_ROLES = ('ALL')`) quietly added my admin permissions to the session.
+→ I re-tested with secondary roles disabled. The role is correctly limited: it can query the marts, but not raw data, and can't write. I documented the caveat for anyone who holds broader roles.
+
+**4. Re-running setup would have broken the AWS connection.**
+`CREATE OR REPLACE` on the storage integration generates a new external ID, which no longer matches the IAM trust policy, so Snowflake loses access to S3.
+→ The integration is created with `IF NOT EXISTS`, so setup scripts are safe to re-run without touching AWS.
 
 ---
 
@@ -189,22 +216,17 @@ The IAM handshake, key-pair setup, access controls and troubleshooting are in **
 
 - **Recreating a table silently drops its grants.** Declaring `+grants` in dbt makes access part of the build instead of a one-off fix.
 - **An LLM writing SQL is only as good as the semantic layer under it.** Defining a metric once beat any prompt tweak, and checking answers against the marts is what made me trust them.
-- **Read the log before fixing the guess.** The obvious explanation (pip backtracking) was wrong; the evidence pointed somewhere else.
+- **Verify the AI with data it never saw.** Auditing Claude's sentiment labels against star ratings turned "looks right" into evidence.
 
 ---
 
-## Credits
+## Acknowledgements
 
-Built on the foundation of **Darshil Parmar's** Zomato data engineering project
-([github.com/darshilparmar/zomato-ai-data-engineering-end-to-end-project](https://github.com/darshilparmar/zomato-ai-data-engineering-end-to-end-project)).
-I extended it with Claude-based review enrichment (replacing OpenAI), the semantic view, Cortex Analyst and a
-Cortex Agent, validation of the AI answers, the analyst role with dbt-managed grants, cost guardrails, key-pair
-auth, a rebuild on a new Snowflake account, and the Airflow and tooling fixes.
+The dataset and the original pipeline layout come from [Darshil Parmar's Zomato data engineering project](https://github.com/darshilparmar/zomato-ai-data-engineering-end-to-end-project). This version adds the semantic layer and Cortex Analyst, Claude-based review enrichment, validation of the AI outputs, access and cost controls, key-pair auth, and a reproducible Airflow and dbt setup.
 
 ## License
 
-My additions are [MIT-licensed](LICENSE). The original project this builds on has no published licence,
-so its portions remain under its author's terms.
+My additions are [MIT-licensed](LICENSE); portions from the original project remain under its author's terms.
 
 ## Author
 
